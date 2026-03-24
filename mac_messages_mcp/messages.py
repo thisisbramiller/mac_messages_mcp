@@ -16,6 +16,107 @@ from typing import Any, Dict, List, Optional, Tuple
 from thefuzz import fuzz
 
 
+def transcribe_audio(file_path: str, whisper_url: str) -> Optional[str]:
+    """
+    Transcribe an audio file using a local Whisper-compatible endpoint.
+
+    Sends the file directly to the endpoint — whisper.cpp with --convert
+    handles .caf, .m4a, .amr, .mp3, .wav, and .ogg natively.
+    Returns transcript text or None on failure.
+    """
+    import urllib.request
+    import urllib.error
+
+    try:
+        full_path = os.path.expanduser(file_path)
+        if not os.path.exists(full_path):
+            return None
+
+        ext = os.path.splitext(full_path)[1].lower()
+        content_types = {
+            ".caf": "audio/x-caf",
+            ".m4a": "audio/x-m4a",
+            ".amr": "audio/amr",
+            ".mp3": "audio/mpeg",
+            ".wav": "audio/wav",
+            ".ogg": "audio/ogg",
+        }
+        content_type = content_types.get(ext, "audio/octet-stream")
+        filename = os.path.basename(full_path)
+
+        boundary = "----WhisperBoundary9876543210"
+        with open(full_path, "rb") as f:
+            audio_data = f.read()
+
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n"
+        ).encode() + audio_data + (
+            f"\r\n--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="model"\r\n\r\n'
+            f"whisper-1\r\n"
+            f"--{boundary}--\r\n"
+        ).encode()
+
+        req = urllib.request.Request(
+            whisper_url,
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            result_json = json.loads(resp.read().decode())
+            transcript = result_json.get("text", "").strip()
+
+        return transcript if transcript else None
+
+    except Exception:
+        return None
+
+
+def transcribe_video_audio(file_path: str, whisper_url: str) -> Optional[str]:
+    """
+    Extract audio track from a video file and transcribe via Whisper.
+
+    Uses ffmpeg to extract audio to a temp WAV, then transcribes.
+    Returns transcript text or None on failure.
+    """
+    try:
+        full_path = os.path.expanduser(file_path)
+        if not os.path.exists(full_path):
+            return None
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            wav_path = tmp.name
+
+        result = subprocess.run(
+            ["ffmpeg", "-i", full_path, "-vn", "-ar", "16000", "-ac", "1",
+             "-f", "wav", wav_path, "-y"],
+            capture_output=True,
+            timeout=30,
+        )
+        if result.returncode != 0:
+            try:
+                os.unlink(wav_path)
+            except OSError:
+                pass
+            return None
+
+        transcript = transcribe_audio(wav_path, whisper_url)
+
+        try:
+            os.unlink(wav_path)
+        except OSError:
+            pass
+
+        return transcript
+
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        return None
+
+
 def extract_pdf_text(file_path: str) -> Optional[str]:
     """
     Extract text content from a PDF attachment.
