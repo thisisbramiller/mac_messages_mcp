@@ -873,7 +873,7 @@ def get_contact_name(handle_id: int) -> str:
     # If no contact name found, return the phone number or email
     return handle_id_value
 
-def get_recent_messages(hours: int = 24, contact: Optional[str] = None) -> str:
+def get_recent_messages(hours: int = 24, contact: Optional[str] = None, limit: int = 100) -> str:
     """
     Get recent messages from the Messages app using attributedBody for content.
     
@@ -1021,7 +1021,9 @@ def get_recent_messages(hours: int = 24, contact: Optional[str] = None) -> str:
         query += f"AND m.handle_id IN ({placeholders}) "
         params.extend(handle_ids)
     
-    query += "ORDER BY m.date DESC LIMIT 100"
+    # Cap limit to prevent excessive queries
+    safe_limit = max(1, min(limit, 5000))
+    query += f"ORDER BY m.date DESC LIMIT {safe_limit}"
     
     # Execute the query
     messages = query_messages_db(query, tuple(params))
