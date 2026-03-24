@@ -18,6 +18,7 @@ from mac_messages_mcp.messages import (
     get_cached_contacts,
     get_recent_messages,
     query_messages_db,
+    send_attachment,
     send_message,
 )
 
@@ -77,10 +78,46 @@ def tool_send_message(ctx: Context, recipient: str, message: str, group_chat: bo
         return f"Error sending message: {str(e)}"
 
 @mcp.tool()
+def tool_send_attachment(
+    ctx: Context,
+    recipient: str,
+    file_path: str,
+    message: str = None,
+    group_chat: bool = False,
+) -> str:
+    """
+    Send a file attachment (image, video, GIF, PDF, etc.) via Messages.
+
+    The Messages app determines the attachment type from the file. Supports
+    all common media types: images (HEIC, JPEG, PNG), GIFs, videos (MP4, MOV),
+    audio files, PDFs, and more.
+
+    Args:
+        recipient: Phone number, email, contact name, or "contact:N" to select from matches.
+                  For group chats, use the chat ID from tool_get_chats.
+        file_path: Absolute path to the file to send
+        message: Optional text message to send alongside the attachment
+        group_chat: Set to True when sending to a group chat
+    """
+    logger.info(f"Sending attachment to: {recipient}, file: {file_path}")
+    try:
+        recipient = str(recipient)
+        result = send_attachment(
+            recipient=recipient,
+            file_path=file_path,
+            message=message,
+            group_chat=group_chat,
+        )
+        return result
+    except Exception as e:
+        logger.error(f"Error in send_attachment: {str(e)}")
+        return f"Error sending attachment: {str(e)}"
+
+@mcp.tool()
 def tool_find_contact(ctx: Context, name: str) -> str:
     """
     Find a contact by name using fuzzy matching.
-    
+
     Args:
         name: The name to search for
     """
