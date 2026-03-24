@@ -672,16 +672,44 @@ def _send_attachment_to_recipient(
     if not os.path.isfile(full_path):
         return f"Error: File not found: {file_path}"
 
+    # Security: resolve to real path and validate
+    abs_path = os.path.realpath(full_path)
+
+    # Reject path traversal attempts
+    if ".." in file_path:
+        return "Error: Path traversal (..) is not allowed."
+
+    # Reject paths outside user's home directory
+    home_dir = os.path.expanduser("~")
+    if not abs_path.startswith(home_dir) and not abs_path.startswith("/tmp"):
+        return f"Error: Can only send files from your home directory or /tmp."
+
+    # Validate file extension
+    ALLOWED_EXTENSIONS = {
+        # Images
+        ".jpg", ".jpeg", ".png", ".gif", ".heic", ".heif", ".tiff", ".tif",
+        ".bmp", ".webp", ".svg",
+        # Videos
+        ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".3gp", ".3gpp", ".webm",
+        # Audio
+        ".mp3", ".m4a", ".wav", ".aac", ".ogg", ".caf", ".amr", ".flac",
+        # Documents
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+        ".txt", ".rtf", ".csv",
+        # Archives
+        ".zip", ".gz", ".tar",
+    }
+    ext = os.path.splitext(abs_path)[1].lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        return f"Error: File type '{ext}' is not allowed. Supported: images, videos, audio, documents, archives."
+
     # Validate file size (100MB limit)
-    file_size = os.path.getsize(full_path)
+    file_size = os.path.getsize(abs_path)
     if file_size > 100 * 1024 * 1024:
         return f"Error: File too large ({file_size // (1024*1024)}MB). Maximum is 100MB."
 
     if file_size == 0:
         return "Error: File is empty."
-
-    # Use absolute path for AppleScript
-    abs_path = os.path.abspath(full_path)
     safe_path = abs_path.replace('\\', '\\\\').replace('"', '\\"')
     safe_recipient = recipient.replace('\\', '\\\\').replace('"', '\\"')
     display_name = contact_name if contact_name else recipient
