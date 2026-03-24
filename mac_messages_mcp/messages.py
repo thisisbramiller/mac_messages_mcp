@@ -16,6 +16,45 @@ from typing import Any, Dict, List, Optional, Tuple
 from thefuzz import fuzz
 
 
+def extract_pdf_text(file_path: str) -> Optional[str]:
+    """
+    Extract text content from a PDF attachment.
+
+    Tries pdftotext (poppler) first for best quality, falls back to basic
+    text extraction. Returns first 500 characters or None on failure.
+    """
+    try:
+        full_path = os.path.expanduser(file_path)
+        if not os.path.exists(full_path):
+            return None
+
+        # Try pdftotext (poppler) first
+        result = subprocess.run(
+            ["pdftotext", "-q", full_path, "-"],
+            capture_output=True,
+            timeout=15,
+        )
+        if result.returncode == 0:
+            text = result.stdout.decode("utf-8", errors="replace").strip()
+            if text:
+                return text[:500] + ("..." if len(text) > 500 else "")
+
+        # Fallback: extract readable strings from the PDF binary
+        result = subprocess.run(
+            ["strings", full_path],
+            capture_output=True,
+            timeout=10,
+        )
+        if result.returncode == 0:
+            text = result.stdout.decode("utf-8", errors="replace").strip()
+            if text:
+                return text[:500] + ("..." if len(text) > 500 else "")
+
+        return None
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        return None
+
+
 def get_attachments_for_message(message_rowid: int) -> list:
     """
     Get all attachment metadata for a given message ROWID.
