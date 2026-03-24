@@ -1044,12 +1044,72 @@ def get_recent_messages(hours: int = 24, contact: Optional[str] = None) -> str:
         elif msg.get('attributedBody'):
             body = extract_body_from_attributed(msg['attributedBody'])
             if not body:
-                # Skip messages with no content
-                continue
+                body = None
         else:
-            # Skip empty messages
+            body = None
+
+        # Process attachments for rich media inline display
+        media_descriptions = []
+        if msg.get('ROWID'):
+            attachments = get_attachments_for_message(msg['ROWID'])
+            for att in attachments:
+                filename = att.get('filename', '') or ''
+                mime = att.get('mime_type', '') or ''
+                is_sticker = att.get('is_sticker', 0)
+                full_path = os.path.expanduser(filename) if filename else ''
+
+                if is_sticker:
+                    media_descriptions.append("[Sticker]")
+                elif mime.startswith('audio/') or 'Audio Message' in filename:
+                    if WHISPER_ENABLED:
+                        transcript = transcribe_audio(filename, WHISPER_URL)
+                        if transcript:
+                            media_descriptions.append(
+                                f"[Voice Message Transcript]: {transcript}"
+                            )
+                        else:
+                            media_descriptions.append("[Voice Message]")
+                    else:
+                        media_descriptions.append("[Voice Message]")
+                elif mime.startswith('video/'):
+                    if WHISPER_ENABLED:
+                        transcript = transcribe_video_audio(filename, WHISPER_URL)
+                        if transcript:
+                            media_descriptions.append(
+                                f"[Video Audio Transcript]: {transcript}"
+                            )
+                        else:
+                            basename = os.path.basename(full_path) if full_path else 'video'
+                            media_descriptions.append(f"[Video: {basename}]")
+                    else:
+                        basename = os.path.basename(full_path) if full_path else 'video'
+                        media_descriptions.append(f"[Video: {basename}]")
+                elif mime == 'application/pdf':
+                    text = extract_pdf_text(filename)
+                    if text:
+                        media_descriptions.append(f"[PDF Content]: {text}")
+                    else:
+                        basename = os.path.basename(full_path) if full_path else 'document.pdf'
+                        media_descriptions.append(f"[PDF: {basename}]")
+                elif mime.startswith('image/'):
+                    media_descriptions.append(f"[Image: {full_path}]")
+                elif 'pluginPayloadAttachment' in filename:
+                    media_descriptions.append("[App Extension]")
+                elif filename:
+                    basename = os.path.basename(full_path) if full_path else 'attachment'
+                    media_descriptions.append(f"[Attachment: {basename}]")
+
+        # Combine body text with media descriptions
+        if media_descriptions:
+            media_text = "\n".join(media_descriptions)
+            if body:
+                body = f"{body}\n{media_text}"
+            else:
+                body = media_text
+        elif body is None:
+            # Skip messages with no text content and no attachments
             continue
-        
+
         # Convert Apple timestamp to readable date
         try:
             apple_epoch_offset = 978307200  # Seconds between Unix epoch and Apple epoch (2001-01-01 UTC)
@@ -1068,18 +1128,18 @@ def get_recent_messages(hours: int = 24, contact: Optional[str] = None) -> str:
             # If conversion fails, use a placeholder
             date_str = "Unknown date"
             print(f"Date conversion error: {e} for timestamp {msg['date']}")
-        
+
         direction = "You" if msg["is_from_me"] else get_contact_name(msg["handle_id"])
-        
+
         # Check if this is a group chat
         group_chat_name = None
         if msg.get('cache_roomnames'):
             group_chat_name = chat_mapping.get(msg['cache_roomnames'])
-        
+
         message_prefix = f"[{date_str}]"
         if group_chat_name:
             message_prefix += f" [{group_chat_name}]"
-        
+
         formatted_messages.append(
             f"{message_prefix} {direction}: {body}"
         )
