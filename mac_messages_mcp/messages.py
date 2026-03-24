@@ -679,10 +679,11 @@ def _send_attachment_to_recipient(
     if ".." in file_path:
         return "Error: Path traversal (..) is not allowed."
 
-    # Reject paths outside user's home directory
+    # Reject paths outside user's home directory and temp directories
     home_dir = os.path.expanduser("~")
-    if not abs_path.startswith(home_dir) and not abs_path.startswith("/tmp"):
-        return f"Error: Can only send files from your home directory or /tmp."
+    allowed_prefixes = (home_dir, "/tmp", "/private/tmp", "/var/folders")
+    if not any(abs_path.startswith(p) for p in allowed_prefixes):
+        return "Error: Can only send files from your home directory or temp directories."
 
     # Validate file extension
     ALLOWED_EXTENSIONS = {
