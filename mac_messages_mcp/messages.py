@@ -16,6 +16,25 @@ from typing import Any, Dict, List, Optional, Tuple
 from thefuzz import fuzz
 
 
+def get_attachments_for_message(message_rowid: int) -> list:
+    """
+    Get all attachment metadata for a given message ROWID.
+
+    Returns list of dicts with keys: filename, mime_type, uti, total_bytes,
+    is_sticker, transfer_name.
+    """
+    query = """
+    SELECT a.filename, a.mime_type, a.uti, a.total_bytes, a.is_sticker, a.transfer_name
+    FROM attachment a
+    JOIN message_attachment_join maj ON a.ROWID = maj.attachment_id
+    WHERE maj.message_id = ?
+    """
+    results = query_messages_db(query, (message_rowid,))
+    if results and "error" not in results[0]:
+        return results
+    return []
+
+
 def run_applescript(script: str) -> str:
     """Run an AppleScript and return the result."""
     proc = subprocess.Popen(['osascript', '-e', script], 
