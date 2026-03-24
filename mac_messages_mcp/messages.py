@@ -647,6 +647,160 @@ def _send_message_to_recipient(recipient: str, message: str, contact_name: str =
             except OSError:
                 pass
 
+def _send_attachment_to_recipient(
+    recipient: str,
+    file_path: str,
+    message: str = None,
+    contact_name: str = None,
+    group_chat: bool = False,
+) -> str:
+    """
+    Send a file attachment to a recipient via Messages using AppleScript.
+
+    Args:
+        recipient: Phone number, email, or chat ID
+        file_path: Absolute path to the file to send
+        message: Optional text message to send alongside the attachment
+        contact_name: Optional display name for success message
+        group_chat: Whether this is a group chat
+
+    Returns:
+        Success or error message
+    """
+    # Validate file exists
+    full_path = os.path.expanduser(file_path)
+    if not os.path.isfile(full_path):
+        return f"Error: File not found: {file_path}"
+
+    # Validate file size (100MB limit)
+    file_size = os.path.getsize(full_path)
+    if file_size > 100 * 1024 * 1024:
+        return f"Error: File too large ({file_size // (1024*1024)}MB). Maximum is 100MB."
+
+    if file_size == 0:
+        return "Error: File is empty."
+
+    # Use absolute path for AppleScript
+    abs_path = os.path.abspath(full_path)
+    safe_path = abs_path.replace('\\', '\\\\').replace('"', '\\"')
+    safe_recipient = recipient.replace('\\', '\\\\').replace('"', '\\"')
+    display_name = contact_name if contact_name else recipient
+
+    # If a text message is provided, send it first
+    if message:
+        _send_message_to_recipient(recipient, message, contact_name, group_chat)
+
+    # Build AppleScript command for file attachment
+    if group_chat:
+        script = f'''
+        tell application "Messages"
+            try
+                set targetChat to chat "{safe_recipient}"
+                send POSIX file "{safe_path}" to targetChat
+                return "success"
+            on error errMsg
+                return "error:" & errMsg
+            end try
+        end tell
+        '''
+    else:
+        script = f'''
+        tell application "Messages"
+            try
+                set targetService to (1st service whose service type = iMessage)
+                set targetBuddy to participant "{safe_recipient}" of targetService
+                send POSIX file "{safe_path}" to targetBuddy
+                return "success"
+            on error errMsg
+                return "error:" & errMsg
+            end try
+        end tell
+        '''
+
+    try:
+        result = run_applescript(script)
+        if result.startswith("error:") or result.startswith("Error:"):
+            error_msg = result.split(":", 1)[1] if ":" in result else result
+            return f"Error sending attachment to {display_name}: {error_msg.strip()}"
+        elif "success" in result.lower():
+            return f"Attachment sent successfully to {display_name}"
+        else:
+            return f"Attachment may have been sent to {display_name} (result: {result})"
+    except Exception as e:
+        return f"Error sending attachment: {str(e)}"
+
+
+def send_attachment(
+    recipient: str,
+    file_path: str,
+    message: str = None,
+    group_chat: bool = False,
+) -> str:
+    """
+    Send a file attachment via Messages with contact resolution.
+
+    Args:
+        recipient: Phone number, email, contact name, or "contact:N"
+        file_path: Absolute path to the file to send
+        message: Optional text message to send alongside the attachment
+        group_chat: Whether this is a group chat
+
+    Returns:
+        Success or error message
+    """
+    recipient = str(recipient).strip()
+
+    # For group chats, skip contact lookup
+    if group_chat:
+        return _send_attachment_to_recipient(
+            recipient, file_path, message, group_chat=True
+        )
+
+    # Handle contact selection format (contact:N)
+    if recipient.lower().startswith("contact:"):
+        try:
+            index = int(recipient.split(":", 1)[1].strip()) - 1
+            if not hasattr(send_attachment, "recent_matches") or not send_attachment.recent_matches:
+                return "No recent contact matches available. Please search for a contact first."
+            if index < 0 or index >= len(send_attachment.recent_matches):
+                return f"Invalid selection. Please choose a number between 1 and {len(send_attachment.recent_matches)}."
+            contact = send_attachment.recent_matches[index]
+            return _send_attachment_to_recipient(
+                contact["phone"], file_path, message, contact["name"]
+            )
+        except (ValueError, IndexError) as e:
+            return f"Error selecting contact: {str(e)}"
+
+    # Phone number
+    if all(c.isdigit() or c in "+- ()" for c in recipient):
+        clean_number = normalize_phone_number(recipient)
+        return _send_attachment_to_recipient(clean_number, file_path, message)
+
+    # Email
+    if "@" in recipient:
+        return _send_attachment_to_recipient(recipient, file_path, message)
+
+    # Name lookup
+    contacts = find_contact_by_name(recipient)
+    if not contacts:
+        return f"Error: Could not find any contact matching '{recipient}'"
+
+    if len(contacts) == 1:
+        contact = contacts[0]
+        return _send_attachment_to_recipient(
+            contact["phone"], file_path, message, contact["name"]
+        )
+    else:
+        send_attachment.recent_matches = contacts
+        contact_list = "\n".join(
+            [f"{i+1}. {c['name']} ({c['phone']})" for i, c in enumerate(contacts[:10])]
+        )
+        return f"Multiple contacts found matching '{recipient}'. Please specify which one using 'contact:N' where N is the number:\n{contact_list}"
+
+
+send_attachment.recent_matches = []
+
+
 def get_contact_name(handle_id: int) -> str:
     """
     Get contact name from handle_id with improved contact lookup.
