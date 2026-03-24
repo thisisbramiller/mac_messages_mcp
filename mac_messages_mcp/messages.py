@@ -15,6 +15,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from thefuzz import fuzz
 
+# Whisper transcription configuration — set via environment variables
+# WHISPER_URL: OpenAI-compatible /v1/audio/transcriptions endpoint
+# WHISPER_ENABLED: set to "false" to disable all transcription features
+WHISPER_URL = os.environ.get(
+    "WHISPER_URL", "http://localhost:2022/v1/audio/transcriptions"
+)
+WHISPER_ENABLED = os.environ.get("WHISPER_ENABLED", "true").lower() != "false"
+
 
 def transcribe_audio(file_path: str, whisper_url: str) -> Optional[str]:
     """
