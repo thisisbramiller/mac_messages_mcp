@@ -1056,7 +1056,9 @@ def get_recent_messages(hours: int = 24, contact: Optional[str] = None) -> str:
                 filename = att.get('filename', '') or ''
                 mime = att.get('mime_type', '') or ''
                 is_sticker = att.get('is_sticker', 0)
+                transfer_name = att.get('transfer_name', '') or ''
                 full_path = os.path.expanduser(filename) if filename else ''
+                display_name = os.path.basename(full_path) if full_path else transfer_name or 'attachment'
 
                 if is_sticker:
                     media_descriptions.append("[Sticker]")
@@ -1072,32 +1074,31 @@ def get_recent_messages(hours: int = 24, contact: Optional[str] = None) -> str:
                     else:
                         media_descriptions.append("[Voice Message]")
                 elif mime.startswith('video/'):
-                    if WHISPER_ENABLED:
+                    if WHISPER_ENABLED and filename:
                         transcript = transcribe_video_audio(filename, WHISPER_URL)
                         if transcript:
                             media_descriptions.append(
                                 f"[Video Audio Transcript]: {transcript}"
                             )
                         else:
-                            basename = os.path.basename(full_path) if full_path else 'video'
-                            media_descriptions.append(f"[Video: {basename}]")
+                            media_descriptions.append(f"[Video: {display_name}]")
                     else:
-                        basename = os.path.basename(full_path) if full_path else 'video'
-                        media_descriptions.append(f"[Video: {basename}]")
+                        media_descriptions.append(f"[Video: {display_name}]")
                 elif mime == 'application/pdf':
-                    text = extract_pdf_text(filename)
+                    text = extract_pdf_text(filename) if filename else None
                     if text:
                         media_descriptions.append(f"[PDF Content]: {text}")
                     else:
-                        basename = os.path.basename(full_path) if full_path else 'document.pdf'
-                        media_descriptions.append(f"[PDF: {basename}]")
+                        media_descriptions.append(f"[PDF: {display_name}]")
                 elif mime.startswith('image/'):
-                    media_descriptions.append(f"[Image: {full_path}]")
+                    if full_path:
+                        media_descriptions.append(f"[Image: {full_path}]")
+                    else:
+                        media_descriptions.append(f"[Image: {display_name}]")
                 elif 'pluginPayloadAttachment' in filename:
                     media_descriptions.append("[App Extension]")
-                elif filename:
-                    basename = os.path.basename(full_path) if full_path else 'attachment'
-                    media_descriptions.append(f"[Attachment: {basename}]")
+                elif filename or transfer_name:
+                    media_descriptions.append(f"[Attachment: {display_name}]")
 
         # Combine body text with media descriptions
         if media_descriptions:
