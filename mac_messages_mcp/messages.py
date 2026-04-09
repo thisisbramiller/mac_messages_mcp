@@ -15,6 +15,173 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from thefuzz import fuzz
 
+# Whisper transcription configuration — set via environment variables
+# WHISPER_URL: OpenAI-compatible /v1/audio/transcriptions endpoint
+# WHISPER_ENABLED: set to "false" to disable all transcription features
+WHISPER_URL = os.environ.get(
+    "WHISPER_URL", "http://localhost:2022/v1/audio/transcriptions"
+)
+WHISPER_ENABLED = os.environ.get("WHISPER_ENABLED", "true").lower() != "false"
+
+
+def transcribe_audio(file_path: str, whisper_url: str) -> Optional[str]:
+    """
+    Transcribe an audio file using a local Whisper-compatible endpoint.
+
+    Sends the file directly to the endpoint — whisper.cpp with --convert
+    handles .caf, .m4a, .amr, .mp3, .wav, and .ogg natively.
+    Returns transcript text or None on failure.
+    """
+    import urllib.request
+    import urllib.error
+
+    try:
+        full_path = os.path.expanduser(file_path)
+        if not os.path.exists(full_path):
+            return None
+
+        ext = os.path.splitext(full_path)[1].lower()
+        content_types = {
+            ".caf": "audio/x-caf",
+            ".m4a": "audio/x-m4a",
+            ".amr": "audio/amr",
+            ".mp3": "audio/mpeg",
+            ".wav": "audio/wav",
+            ".ogg": "audio/ogg",
+        }
+        content_type = content_types.get(ext, "audio/octet-stream")
+        filename = os.path.basename(full_path)
+
+        boundary = "----WhisperBoundary9876543210"
+        with open(full_path, "rb") as f:
+            audio_data = f.read()
+
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n"
+        ).encode() + audio_data + (
+            f"\r\n--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="model"\r\n\r\n'
+            f"whisper-1\r\n"
+            f"--{boundary}--\r\n"
+        ).encode()
+
+        req = urllib.request.Request(
+            whisper_url,
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            result_json = json.loads(resp.read().decode())
+            transcript = result_json.get("text", "").strip()
+
+        return transcript if transcript else None
+
+    except Exception:
+        return None
+
+
+def transcribe_video_audio(file_path: str, whisper_url: str) -> Optional[str]:
+    """
+    Extract audio track from a video file and transcribe via Whisper.
+
+    Uses ffmpeg to extract audio to a temp WAV, then transcribes.
+    Returns transcript text or None on failure.
+    """
+    try:
+        full_path = os.path.expanduser(file_path)
+        if not os.path.exists(full_path):
+            return None
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            wav_path = tmp.name
+
+        result = subprocess.run(
+            ["ffmpeg", "-i", full_path, "-vn", "-ar", "16000", "-ac", "1",
+             "-f", "wav", wav_path, "-y"],
+            capture_output=True,
+            timeout=30,
+        )
+        if result.returncode != 0:
+            try:
+                os.unlink(wav_path)
+            except OSError:
+                pass
+            return None
+
+        transcript = transcribe_audio(wav_path, whisper_url)
+
+        try:
+            os.unlink(wav_path)
+        except OSError:
+            pass
+
+        return transcript
+
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        return None
+
+
+def extract_pdf_text(file_path: str) -> Optional[str]:
+    """
+    Extract text content from a PDF attachment.
+
+    Tries pdftotext (poppler) first for best quality, falls back to basic
+    text extraction. Returns first 500 characters or None on failure.
+    """
+    try:
+        full_path = os.path.expanduser(file_path)
+        if not os.path.exists(full_path):
+            return None
+
+        # Try pdftotext (poppler) first
+        result = subprocess.run(
+            ["pdftotext", "-q", full_path, "-"],
+            capture_output=True,
+            timeout=15,
+        )
+        if result.returncode == 0:
+            text = result.stdout.decode("utf-8", errors="replace").strip()
+            if text:
+                return text[:500] + ("..." if len(text) > 500 else "")
+
+        # Fallback: extract readable strings from the PDF binary
+        result = subprocess.run(
+            ["strings", full_path],
+            capture_output=True,
+            timeout=10,
+        )
+        if result.returncode == 0:
+            text = result.stdout.decode("utf-8", errors="replace").strip()
+            if text:
+                return text[:500] + ("..." if len(text) > 500 else "")
+
+        return None
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        return None
+
+
+def get_attachments_for_message(message_rowid: int) -> list:
+    """
+    Get all attachment metadata for a given message ROWID.
+
+    Returns list of dicts with keys: filename, mime_type, uti, total_bytes,
+    is_sticker, transfer_name.
+    """
+    query = """
+    SELECT a.filename, a.mime_type, a.uti, a.total_bytes, a.is_sticker, a.transfer_name
+    FROM attachment a
+    JOIN message_attachment_join maj ON a.ROWID = maj.attachment_id
+    WHERE maj.message_id = ?
+    """
+    results = query_messages_db(query, (message_rowid,))
+    if results and "error" not in results[0]:
+        return results
+    return []
+
 
 def run_applescript(script: str) -> str:
     """Run an AppleScript and return the result."""
@@ -706,7 +873,7 @@ def get_contact_name(handle_id: int) -> str:
     # If no contact name found, return the phone number or email
     return handle_id_value
 
-def get_recent_messages(hours: int = 24, contact: Optional[str] = None) -> str:
+def get_recent_messages(hours: int = 24, contact: Optional[str] = None, limit: int = 100) -> str:
     """
     Get recent messages from the Messages app using attributedBody for content.
     
@@ -854,7 +1021,9 @@ def get_recent_messages(hours: int = 24, contact: Optional[str] = None) -> str:
         query += f"AND m.handle_id IN ({placeholders}) "
         params.extend(handle_ids)
     
-    query += "ORDER BY m.date DESC LIMIT 100"
+    # Cap limit to prevent excessive queries
+    safe_limit = max(1, min(limit, 5000))
+    query += f"ORDER BY m.date DESC LIMIT {safe_limit}"
     
     # Execute the query
     messages = query_messages_db(query, tuple(params))
@@ -877,12 +1046,73 @@ def get_recent_messages(hours: int = 24, contact: Optional[str] = None) -> str:
         elif msg.get('attributedBody'):
             body = extract_body_from_attributed(msg['attributedBody'])
             if not body:
-                # Skip messages with no content
-                continue
+                body = None
         else:
-            # Skip empty messages
+            body = None
+
+        # Process attachments for rich media inline display
+        media_descriptions = []
+        if msg.get('ROWID'):
+            attachments = get_attachments_for_message(msg['ROWID'])
+            for att in attachments:
+                filename = att.get('filename', '') or ''
+                mime = att.get('mime_type', '') or ''
+                is_sticker = att.get('is_sticker', 0)
+                transfer_name = att.get('transfer_name', '') or ''
+                full_path = os.path.expanduser(filename) if filename else ''
+                display_name = os.path.basename(full_path) if full_path else transfer_name or 'attachment'
+
+                if is_sticker:
+                    media_descriptions.append("[Sticker]")
+                elif mime.startswith('audio/') or 'Audio Message' in filename:
+                    if WHISPER_ENABLED:
+                        transcript = transcribe_audio(filename, WHISPER_URL)
+                        if transcript:
+                            media_descriptions.append(
+                                f"[Voice Message Transcript]: {transcript}"
+                            )
+                        else:
+                            media_descriptions.append("[Voice Message]")
+                    else:
+                        media_descriptions.append("[Voice Message]")
+                elif mime.startswith('video/'):
+                    if WHISPER_ENABLED and filename:
+                        transcript = transcribe_video_audio(filename, WHISPER_URL)
+                        if transcript:
+                            media_descriptions.append(
+                                f"[Video Audio Transcript]: {transcript}"
+                            )
+                        else:
+                            media_descriptions.append(f"[Video: {display_name}]")
+                    else:
+                        media_descriptions.append(f"[Video: {display_name}]")
+                elif mime == 'application/pdf':
+                    text = extract_pdf_text(filename) if filename else None
+                    if text:
+                        media_descriptions.append(f"[PDF Content]: {text}")
+                    else:
+                        media_descriptions.append(f"[PDF: {display_name}]")
+                elif mime.startswith('image/'):
+                    if full_path:
+                        media_descriptions.append(f"[Image: {full_path}]")
+                    else:
+                        media_descriptions.append(f"[Image: {display_name}]")
+                elif 'pluginPayloadAttachment' in filename:
+                    media_descriptions.append("[App Extension]")
+                elif filename or transfer_name:
+                    media_descriptions.append(f"[Attachment: {display_name}]")
+
+        # Combine body text with media descriptions
+        if media_descriptions:
+            media_text = "\n".join(media_descriptions)
+            if body:
+                body = f"{body}\n{media_text}"
+            else:
+                body = media_text
+        elif body is None:
+            # Skip messages with no text content and no attachments
             continue
-        
+
         # Convert Apple timestamp to readable date
         try:
             apple_epoch_offset = 978307200  # Seconds between Unix epoch and Apple epoch (2001-01-01 UTC)
@@ -901,18 +1131,18 @@ def get_recent_messages(hours: int = 24, contact: Optional[str] = None) -> str:
             # If conversion fails, use a placeholder
             date_str = "Unknown date"
             print(f"Date conversion error: {e} for timestamp {msg['date']}")
-        
+
         direction = "You" if msg["is_from_me"] else get_contact_name(msg["handle_id"])
-        
+
         # Check if this is a group chat
         group_chat_name = None
         if msg.get('cache_roomnames'):
             group_chat_name = chat_mapping.get(msg['cache_roomnames'])
-        
+
         message_prefix = f"[{date_str}]"
         if group_chat_name:
             message_prefix += f" [{group_chat_name}]"
-        
+
         formatted_messages.append(
             f"{message_prefix} {direction}: {body}"
         )

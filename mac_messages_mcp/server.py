@@ -34,21 +34,22 @@ logger = logging.getLogger("mac_messages_mcp")
 mcp = FastMCP("MessageBridge", instructions="A bridge for interacting with macOS Messages app")
 
 @mcp.tool()
-def tool_get_recent_messages(ctx: Context, hours: int = 24, contact: str = None) -> str:
+def tool_get_recent_messages(ctx: Context, hours: int = 24, contact: str = None, limit: int = 100) -> str:
     """
     Get recent messages from the Messages app.
-    
+
     Args:
         hours: Number of hours to look back (default: 24)
         contact: Filter by contact name, phone number, or email (optional)
                 Use "contact:N" to select a specific contact from previous matches
+        limit: Maximum number of messages to return (default: 100, max: 5000)
     """
-    logger.info(f"Getting recent messages: hours={hours}, contact={contact}")
+    logger.info(f"Getting recent messages: hours={hours}, contact={contact}, limit={limit}")
     try:
         # Handle contacts that are passed as numbers
         if contact is not None:
             contact = str(contact)
-        result = get_recent_messages(hours=hours, contact=contact)
+        result = get_recent_messages(hours=hours, contact=contact, limit=limit)
         return result
     except Exception as e:
         logger.error(f"Error in get_recent_messages: {str(e)}")
